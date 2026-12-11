@@ -105,9 +105,12 @@ function initializeApp() {
 }
 
 function setupEventListeners() {
-    // Auth button
+    // Auth buttons (header + private access gate)
     const authBtn = document.getElementById('auth-btn');
-    authBtn.addEventListener('click', handleAuthClick);
+    if (authBtn) authBtn.addEventListener('click', handleAuthClick);
+
+    const gateAuthBtn = document.getElementById('gate-auth-btn');
+    if (gateAuthBtn) gateAuthBtn.addEventListener('click', handleAuthClick);
 
     // Date range buttons
     document.querySelectorAll('.date-btn').forEach(btn => {
@@ -208,8 +211,7 @@ function initializeGoogleAuth() {
         });
     } catch (error) {
         console.error('Failed to initialize Google Auth:', error);
-        showToast('Failed to initialize Google Auth. Using demo mode.', 'error');
-        loadDemoData();
+        showToast('A aguardar carregamento do login Google. Tenta novamente em segundos.', 'error');
     }
 }
 
@@ -242,8 +244,12 @@ function handleAuthResponse(response) {
     }
 
     accessToken = response.access_token;
+    const authGate = document.getElementById('auth-gate');
+    if (authGate) {
+        authGate.style.display = 'none';
+    }
     updateConnectionStatus(true);
-    showToast('Successfully connected to Google Analytics!', 'success');
+    showToast('Ligado ao Google Analytics com sucesso!', 'success');
 
     // Update auth button
     const authBtn = document.getElementById('auth-btn');
@@ -273,14 +279,12 @@ function updateConnectionStatus(connected) {
 // Data Loading
 // ========================================
 async function refreshData() {
-    showLoading(true);
-
-    if (accessToken && GA4_CONFIG.PROPERTY_ID !== 'YOUR_PROPERTY_ID_HERE') {
-        await loadRealData();
-    } else {
-        loadDemoData();
+    if (!accessToken || GA4_CONFIG.PROPERTY_ID === 'YOUR_PROPERTY_ID_HERE') {
+        return;
     }
 
+    showLoading(true);
+    await loadRealData();
     showLoading(false);
 }
 
