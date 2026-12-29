@@ -115,6 +115,10 @@
                 </div>
             </div>
             <div class="quick-actions">
+                <div class="date-range-picker" id="country-filter" role="group" aria-label="Filtro de país" style="justify-content:center;">
+                    <button type="button" class="date-btn country-btn active" data-country="PT">🇵🇹 Portugal</button>
+                    <button type="button" class="date-btn country-btn" data-country="ALL">🌍 Todos</button>
+                </div>
                 <button class="action-btn" id="email-settings-btn">
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z" />
@@ -221,6 +225,48 @@
                     <span class="metric-label">Engagement Rate</span>
                     <span class="metric-value" id="engagement-rate">--</span>
                     <span class="metric-change positive" id="engagement-change">--</span>
+                </div>
+            </div>
+        </section>
+
+        <!-- Conversions & Contacts Row -->
+        <section class="insights-section" style="margin-top: 24px;">
+            <div class="section-header">
+                <h2 id="conversions-title">🎯 Contactos &amp; Ações no Site</h2>
+                <span class="badge" id="filter-badge">🇵🇹 Apenas Portugal (sem bots)</span>
+            </div>
+            <div class="metrics-grid" style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: 0;">
+                <div class="metric-card">
+                    <div class="metric-icon engagement" style="font-size:1.25rem;">📋</div>
+                    <div class="metric-content">
+                        <span class="metric-label" id="conv-leads-label">Pedidos de Orçamento</span>
+                        <span class="metric-value" id="conv-leads">0</span>
+                        <span class="metric-change neutral">generate_lead</span>
+                    </div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-icon users" style="font-size:1.25rem;background:rgba(16,185,129,0.15);color:#10b981;">💬</div>
+                    <div class="metric-content">
+                        <span class="metric-label" id="conv-wa-label">Cliques WhatsApp</span>
+                        <span class="metric-value" id="conv-whatsapp">0</span>
+                        <span class="metric-change neutral">whatsapp_click</span>
+                    </div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-icon duration" style="font-size:1.25rem;">📞</div>
+                    <div class="metric-content">
+                        <span class="metric-label" id="conv-phone-label">Cliques Telefone</span>
+                        <span class="metric-value" id="conv-phone">0</span>
+                        <span class="metric-change neutral">phone_click</span>
+                    </div>
+                </div>
+                <div class="metric-card">
+                    <div class="metric-icon pageviews" style="font-size:1.25rem;">🖼️</div>
+                    <div class="metric-content">
+                        <span class="metric-label" id="conv-photos-label">Fotos Ampliadas</span>
+                        <span class="metric-value" id="conv-photos">0</span>
+                        <span class="metric-change neutral">portfolio_view</span>
+                    </div>
                 </div>
             </div>
         </section>

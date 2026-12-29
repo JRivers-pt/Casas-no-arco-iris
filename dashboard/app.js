@@ -9,7 +9,9 @@
 let tokenClient;
 let accessToken = null;
 let currentDateRange = '30days';
+let currentCountryFilter = localStorage.getItem('dashboardCountryFilter') || 'PT';
 let charts = {};
+let lastConversions = { leads: 0, whatsapp: 0, phone: 0, photos: 0 };
 
 // Date range mappings
 const DATE_RANGES = {
@@ -113,14 +115,28 @@ function setupEventListeners() {
     if (gateAuthBtn) gateAuthBtn.addEventListener('click', handleAuthClick);
 
     // Date range buttons
-    document.querySelectorAll('.date-btn').forEach(btn => {
+    document.querySelectorAll('.date-btn:not(.country-btn)').forEach(btn => {
         btn.addEventListener('click', (e) => {
-            document.querySelectorAll('.date-btn').forEach(b => b.classList.remove('active'));
+            document.querySelectorAll('.date-btn:not(.country-btn)').forEach(b => b.classList.remove('active'));
             e.target.classList.add('active');
             currentDateRange = e.target.dataset.range;
             refreshData();
         });
     });
+
+    // Country filter toggle (Portugal only vs All countries)
+    document.querySelectorAll('.country-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.country === currentCountryFilter);
+        btn.addEventListener('click', () => {
+            currentCountryFilter = btn.dataset.country;
+            localStorage.setItem('dashboardCountryFilter', currentCountryFilter);
+            document.querySelectorAll('.country-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            updateFilterBadge();
+            refreshData();
+        });
+    });
+    updateFilterBadge();
 
     // Refresh button
     const refreshBtn = document.getElementById('refresh-btn');
@@ -190,6 +206,8 @@ function setupEventListeners() {
         langToggle.addEventListener('click', () => {
             const newLang = currentLang === 'pt' ? 'en' : 'pt';
             switchLanguage(newLang);
+            updateFilterBadge();
+            if (currentMetrics) calculatePerformanceScore(currentMetrics);
         });
     }
 
@@ -300,8 +318,87 @@ function loadDemoData() {
     calculatePerformanceScore(DEMO_DATA.overview);
 }
 
+function getCountryFilterPayload() {
+    if (currentCountryFilter === 'PT') {
+        return {
+            dimensionFilter: {
+                filter: {
+                    fieldName: 'country',
+                    stringFilter: { value: 'Portugal' }
+                }
+            }
+        };
+    }
+    return {};
+}
+
+function updateFilterBadge() {
+    const isPt = typeof currentLang !== 'undefined' && currentLang === 'pt';
+    const badge = document.getElementById('filter-badge');
+    if (badge) {
+        if (currentCountryFilter === 'PT') {
+            badge.textContent = isPt ? '🇵🇹 Apenas Portugal (sem bots)' : '🇵🇹 Portugal Only (no bots)';
+        } else {
+            badge.textContent = isPt ? '🌍 Todos os países (inclui bots)' : '🌍 All Countries (incl. bots)';
+        }
+    }
+    const convTitle = document.getElementById('conversions-title');
+    if (convTitle) convTitle.textContent = isPt ? '🎯 Contactos & Ações no Site' : '🎯 Contacts & Site Actions';
+    const l1 = document.getElementById('conv-leads-label');
+    if (l1) l1.textContent = isPt ? 'Pedidos de Orçamento' : 'Quote Requests';
+    const l2 = document.getElementById('conv-wa-label');
+    if (l2) l2.textContent = isPt ? 'Cliques WhatsApp' : 'WhatsApp Clicks';
+    const l3 = document.getElementById('conv-phone-label');
+    if (l3) l3.textContent = isPt ? 'Cliques Telefone' : 'Phone Clicks';
+    const l4 = document.getElementById('conv-photos-label');
+    if (l4) l4.textContent = isPt ? 'Fotos Ampliadas' : 'Photos Viewed';
+}
+
+function updateConversionsUI(conv) {
+    lastConversions = conv;
+    const set = (id, val) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = formatNumber(val || 0);
+    };
+    set('conv-leads', conv.leads);
+    set('conv-whatsapp', conv.whatsapp);
+    set('conv-phone', conv.phone);
+    set('conv-photos', conv.photos);
+}
+
+async function fetchConversionEvents(dateRange) {
+    const response = await makeGA4Request({
+        dateRanges: [{ startDate: dateRange.start, endDate: dateRange.end }],
+        ...getCountryFilterPayload(),
+        dimensions: [{ name: 'eventName' }],
+        metrics: [{ name: 'eventCount' }],
+        dimensionFilter: currentCountryFilter === 'PT'
+            ? {
+                andGroup: {
+                    expressions: [
+                        { filter: { fieldName: 'country', stringFilter: { value: 'Portugal' } } },
+                        { filter: { fieldName: 'eventName', inListFilter: { values: ['generate_lead', 'whatsapp_click', 'phone_click', 'portfolio_view'] } } }
+                    ]
+                }
+            }
+            : { filter: { fieldName: 'eventName', inListFilter: { values: ['generate_lead', 'whatsapp_click', 'phone_click', 'portfolio_view'] } } }
+    });
+
+    const conv = { leads: 0, whatsapp: 0, phone: 0, photos: 0 };
+    (response.rows || []).forEach(row => {
+        const name = row.dimensionValues[0].value;
+        const count = parseInt(row.metricValues[0].value) || 0;
+        if (name === 'generate_lead') conv.leads = count;
+        if (name === 'whatsapp_click') conv.whatsapp = count;
+        if (name === 'phone_click') conv.phone = count;
+        if (name === 'portfolio_view') conv.photos = count;
+    });
+    return conv;
+}
+
 async function loadRealData() {
     const dateRange = DATE_RANGES[currentDateRange];
+    updateFilterBadge();
 
     // Fetch each data source individually to handle partial failures
     const results = await Promise.allSettled([
@@ -311,8 +408,16 @@ async function loadRealData() {
         fetchTopPages(dateRange),
         fetchDevices(dateRange),
         fetchBrowsers(dateRange),
-        fetchCountries(dateRange)
+        fetchCountries(dateRange),
+        fetchConversionEvents(dateRange)
     ]);
+
+    // Handle conversion events first so insights can reference them
+    if (results[7].status === 'fulfilled') {
+        updateConversionsUI(results[7].value);
+    } else {
+        updateConversionsUI({ leads: 0, whatsapp: 0, phone: 0, photos: 0 });
+    }
 
     // Handle overview metrics
     if (results[0].status === 'fulfilled') {
@@ -323,46 +428,48 @@ async function loadRealData() {
         calculatePerformanceScore(getEmptyOverview());
     }
 
+    const noDataText = (typeof currentLang !== 'undefined' && currentLang === 'pt') ? 'Sem dados' : 'No data';
+
     // Handle users over time chart
     if (results[1].status === 'fulfilled' && results[1].value.labels.length > 0) {
         updateUsersChart(results[1].value);
     } else {
-        updateUsersChart({ labels: ['No data'], users: [0], newUsers: [0] });
+        updateUsersChart({ labels: [noDataText], users: [0], newUsers: [0] });
     }
 
     // Handle traffic sources
     if (results[2].status === 'fulfilled' && results[2].value.length > 0) {
         updateTrafficChart(results[2].value);
     } else {
-        updateTrafficChart([{ source: 'No data', users: 1, color: '#71717a' }]);
+        updateTrafficChart([{ source: noDataText, users: 1, color: '#71717a' }]);
     }
 
     // Handle top pages
     if (results[3].status === 'fulfilled' && results[3].value.length > 0) {
         updateTopPagesTable(results[3].value);
     } else {
-        updateTopPagesTable([{ title: 'No data for this period', path: '-', views: '-', users: '-', avgTime: '-' }]);
+        updateTopPagesTable([{ title: noDataText, path: '-', views: '-', users: '-', avgTime: '-' }]);
     }
 
     // Handle devices
     if (results[4].status === 'fulfilled' && results[4].value.length > 0) {
         updateDevicesGrid(results[4].value);
     } else {
-        updateDevicesGrid([{ name: 'No data', users: 0, percent: 0, icon: '📊' }]);
+        updateDevicesGrid([{ name: noDataText, users: 0, percent: 0, icon: '📊' }]);
     }
 
     // Handle browsers
     if (results[5].status === 'fulfilled' && results[5].value.length > 0) {
         updateBrowsersChart(results[5].value);
     } else {
-        updateBrowsersChart([{ name: 'No data', users: 0 }]);
+        updateBrowsersChart([{ name: noDataText, users: 0 }]);
     }
 
     // Handle countries
     if (results[6].status === 'fulfilled' && results[6].value.length > 0) {
         updateCountriesList(results[6].value);
     } else {
-        updateCountriesList([{ name: 'No data for this period', code: 'XX', flag: '🌍', users: 0 }]);
+        updateCountriesList([{ name: noDataText, code: 'XX', flag: '🌍', users: 0 }]);
     }
 
     // Check if any failed and notify with actionable error message
@@ -428,6 +535,7 @@ async function fetchOverviewMetrics(dateRange) {
             { startDate: dateRange.start, endDate: dateRange.end },
             { startDate: getPreviousPeriodStart(dateRange), endDate: getPreviousPeriodEnd(dateRange) }
         ],
+        ...getCountryFilterPayload(),
         metrics: [
             { name: 'totalUsers' },
             { name: 'sessions' },
@@ -471,6 +579,7 @@ async function fetchOverviewMetrics(dateRange) {
 async function fetchUsersOverTime(dateRange) {
     const response = await makeGA4Request({
         dateRanges: [{ startDate: dateRange.start, endDate: dateRange.end }],
+        ...getCountryFilterPayload(),
         dimensions: [{ name: 'date' }],
         metrics: [
             { name: 'totalUsers' },
@@ -497,6 +606,7 @@ async function fetchUsersOverTime(dateRange) {
 async function fetchTrafficSources(dateRange) {
     const response = await makeGA4Request({
         dateRanges: [{ startDate: dateRange.start, endDate: dateRange.end }],
+        ...getCountryFilterPayload(),
         dimensions: [{ name: 'sessionDefaultChannelGroup' }],
         metrics: [{ name: 'totalUsers' }],
         orderBys: [{ metric: { metricName: 'totalUsers' }, desc: true }],
@@ -516,6 +626,7 @@ async function fetchTrafficSources(dateRange) {
 async function fetchTopPages(dateRange) {
     const response = await makeGA4Request({
         dateRanges: [{ startDate: dateRange.start, endDate: dateRange.end }],
+        ...getCountryFilterPayload(),
         dimensions: [
             { name: 'pageTitle' },
             { name: 'pagePath' }
@@ -542,6 +653,7 @@ async function fetchTopPages(dateRange) {
 async function fetchDevices(dateRange) {
     const response = await makeGA4Request({
         dateRanges: [{ startDate: dateRange.start, endDate: dateRange.end }],
+        ...getCountryFilterPayload(),
         dimensions: [{ name: 'deviceCategory' }],
         metrics: [{ name: 'totalUsers' }]
     });
@@ -565,6 +677,7 @@ async function fetchDevices(dateRange) {
 async function fetchBrowsers(dateRange) {
     const response = await makeGA4Request({
         dateRanges: [{ startDate: dateRange.start, endDate: dateRange.end }],
+        ...getCountryFilterPayload(),
         dimensions: [{ name: 'browser' }],
         metrics: [{ name: 'totalUsers' }],
         orderBys: [{ metric: { metricName: 'totalUsers' }, desc: true }],
@@ -980,7 +1093,8 @@ function formatDateLabel(dateStr) {
     const day = dateStr.substring(6, 8);
 
     const date = new Date(year, month - 1, day);
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    const locale = (typeof currentLang !== 'undefined' && currentLang === 'pt') ? 'pt-PT' : 'en-US';
+    return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
 }
 
 function getPreviousPeriodStart(dateRange) {
@@ -1058,6 +1172,7 @@ let currentMetrics = null;
 
 function calculatePerformanceScore(metrics) {
     currentMetrics = metrics;
+    const isPt = typeof currentLang !== 'undefined' && currentLang === 'pt';
 
     let score = 0;
     const factors = [];
@@ -1067,16 +1182,16 @@ function calculatePerformanceScore(metrics) {
     const usersGrowth = parseFloat(usersChange.replace(/[+%]/g, ''));
     if (usersGrowth > 10) {
         score += 25;
-        factors.push({ label: 'User Growth ↑', class: 'good' });
+        factors.push({ label: isPt ? 'Crescimento ↑' : 'User Growth ↑', class: 'good' });
     } else if (usersGrowth > 0) {
         score += 15;
-        factors.push({ label: 'User Growth +', class: 'good' });
+        factors.push({ label: isPt ? 'Crescimento +' : 'User Growth +', class: 'good' });
     } else if (usersGrowth > -10) {
         score += 10;
-        factors.push({ label: 'Users Stable', class: 'warning' });
+        factors.push({ label: isPt ? 'Tráfego Estável' : 'Users Stable', class: 'warning' });
     } else {
         score += 0;
-        factors.push({ label: 'Users Declining', class: 'bad' });
+        factors.push({ label: isPt ? 'Queda de Visitas' : 'Users Declining', class: 'bad' });
     }
 
     // Factor 2: Bounce Rate (25 points) - lower is better
@@ -1084,16 +1199,16 @@ function calculatePerformanceScore(metrics) {
     const bounceRate = parseFloat(bounceStr.replace('%', ''));
     if (bounceRate < 40) {
         score += 25;
-        factors.push({ label: 'Low Bounce Rate', class: 'good' });
+        factors.push({ label: isPt ? 'Rejeição Baixa' : 'Low Bounce Rate', class: 'good' });
     } else if (bounceRate < 55) {
         score += 18;
-        factors.push({ label: 'OK Bounce Rate', class: 'good' });
+        factors.push({ label: isPt ? 'Rejeição Normal' : 'OK Bounce Rate', class: 'good' });
     } else if (bounceRate < 70) {
         score += 10;
-        factors.push({ label: 'High Bounce Rate', class: 'warning' });
+        factors.push({ label: isPt ? 'Rejeição Alta' : 'High Bounce Rate', class: 'warning' });
     } else {
         score += 0;
-        factors.push({ label: 'Very High Bounce', class: 'bad' });
+        factors.push({ label: isPt ? 'Rejeição Muito Alta' : 'Very High Bounce', class: 'bad' });
     }
 
     // Factor 3: Engagement Rate (25 points)
@@ -1101,16 +1216,16 @@ function calculatePerformanceScore(metrics) {
     const engagementRate = parseFloat(engagementStr.replace('%', ''));
     if (engagementRate > 60) {
         score += 25;
-        factors.push({ label: 'High Engagement', class: 'good' });
+        factors.push({ label: isPt ? 'Interação Alta' : 'High Engagement', class: 'good' });
     } else if (engagementRate > 40) {
         score += 18;
-        factors.push({ label: 'OK Engagement', class: 'good' });
+        factors.push({ label: isPt ? 'Boa Interação' : 'OK Engagement', class: 'good' });
     } else if (engagementRate > 20) {
         score += 10;
-        factors.push({ label: 'Low Engagement', class: 'warning' });
+        factors.push({ label: isPt ? 'Interação Baixa' : 'Low Engagement', class: 'warning' });
     } else {
         score += 0;
-        factors.push({ label: 'Poor Engagement', class: 'bad' });
+        factors.push({ label: isPt ? 'Pouca Interação' : 'Poor Engagement', class: 'bad' });
     }
 
     // Factor 4: Session Duration (25 points)
@@ -1122,16 +1237,16 @@ function calculatePerformanceScore(metrics) {
 
     if (totalSeconds > 180) { // > 3 min
         score += 25;
-        factors.push({ label: 'Long Sessions', class: 'good' });
+        factors.push({ label: isPt ? 'Sessões Longas' : 'Long Sessions', class: 'good' });
     } else if (totalSeconds > 90) { // > 1.5 min
         score += 18;
-        factors.push({ label: 'OK Sessions', class: 'good' });
+        factors.push({ label: isPt ? 'Boa Duração' : 'OK Sessions', class: 'good' });
     } else if (totalSeconds > 30) {
         score += 10;
-        factors.push({ label: 'Short Sessions', class: 'warning' });
+        factors.push({ label: isPt ? 'Sessões Curtas' : 'Short Sessions', class: 'warning' });
     } else {
         score += 0;
-        factors.push({ label: 'Very Short Sessions', class: 'bad' });
+        factors.push({ label: isPt ? 'Muito Curtas' : 'Very Short Sessions', class: 'bad' });
     }
 
     updatePerformanceUI(score, factors);
@@ -1141,16 +1256,14 @@ function calculatePerformanceScore(metrics) {
 }
 
 function updatePerformanceUI(score, factors) {
-    // Update score number
+    const isPt = typeof currentLang !== 'undefined' && currentLang === 'pt';
     const scoreEl = document.getElementById('performance-score');
     if (scoreEl) {
         scoreEl.textContent = score;
     }
 
-    // Update score ring progress
     const ring = document.getElementById('score-ring');
     if (ring) {
-        // Add gradient definition to SVG
         const svg = ring.closest('svg');
         if (svg && !svg.querySelector('#score-gradient')) {
             const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
@@ -1163,27 +1276,24 @@ function updatePerformanceUI(score, factors) {
             svg.prepend(defs);
         }
 
-        // Calculate stroke-dashoffset based on score (0-100)
-        const circumference = 2 * Math.PI * 54; // r=54
+        const circumference = 2 * Math.PI * 54;
         const offset = circumference - (score / 100) * circumference;
         ring.style.strokeDashoffset = offset;
     }
 
-    // Update score message
     const messageEl = document.getElementById('score-message');
     if (messageEl) {
         if (score >= 80) {
-            messageEl.textContent = 'Excellent! Your site is performing great.';
+            messageEl.textContent = isPt ? 'Excelente! O site está a ter um ótimo desempenho.' : 'Excellent! Your site is performing great.';
         } else if (score >= 60) {
-            messageEl.textContent = 'Good performance with room for improvement.';
+            messageEl.textContent = isPt ? 'Bom desempenho, com margem para crescer ainda mais.' : 'Good performance with room for improvement.';
         } else if (score >= 40) {
-            messageEl.textContent = 'Average performance. Consider the recommendations below.';
+            messageEl.textContent = isPt ? 'Desempenho razoável. Veja as recomendações abaixo.' : 'Average performance. Consider the recommendations below.';
         } else {
-            messageEl.textContent = 'Needs improvement. Check the insights for suggestions.';
+            messageEl.textContent = isPt ? 'Precisa de melhorias. Veja as recomendações abaixo.' : 'Needs improvement. Check the insights for suggestions.';
         }
     }
 
-    // Update score factors
     const factorsEl = document.getElementById('score-factors');
     if (factorsEl) {
         factorsEl.innerHTML = factors.map(f =>
@@ -1193,85 +1303,116 @@ function updatePerformanceUI(score, factors) {
 }
 
 function generateInsights(metrics, score, factors) {
+    const isPt = typeof currentLang !== 'undefined' && currentLang === 'pt';
     const insights = [];
 
-    // Parse metrics
     const usersChange = parseFloat((metrics.usersChange || '0%').replace(/[+%]/g, ''));
     const bounceRate = parseFloat((metrics.bounceRate || '50%').replace('%', ''));
     const engagementRate = parseFloat((metrics.engagementRate || '50%').replace('%', ''));
     const sessions = parseInt((metrics.sessions || '0').replace(/,/g, ''));
     const pageviews = parseInt((metrics.pageviews || '0').replace(/,/g, ''));
+    const totalContacts = (lastConversions.leads || 0) + (lastConversions.whatsapp || 0) + (lastConversions.phone || 0);
 
-    // Insight 1: Traffic trend
+    if (currentCountryFilter === 'ALL' && bounceRate > 65) {
+        insights.push({
+            icon: '🤖',
+            title: isPt ? 'Atenção a tráfego automático (bots)' : 'Watch Out for Bot Traffic',
+            text: isPt
+                ? 'A vista global inclui bots/crawlers (ex.: EUA). Ative o filtro "🇵🇹 Portugal" no topo para ver os clientes reais.'
+                : 'Global view includes automated crawlers. Switch to the "🇵🇹 Portugal" filter to see real local visitors.',
+            type: 'warning'
+        });
+    }
+
+    if (totalContacts > 0) {
+        insights.push({
+            icon: '🎉',
+            title: isPt ? `${totalContacts} contacto(s) registado(s)!` : `${totalContacts} Contact Action(s)!`,
+            text: isPt
+                ? `Orçamentos: ${lastConversions.leads} | WhatsApp: ${lastConversions.whatsapp} | Telefone: ${lastConversions.phone}.`
+                : `Leads: ${lastConversions.leads} | WhatsApp: ${lastConversions.whatsapp} | Phone: ${lastConversions.phone}.`,
+            type: 'success'
+        });
+    }
+
     if (usersChange > 10) {
         insights.push({
             icon: '📈',
-            title: 'Traffic is Growing!',
-            text: `Your traffic increased by ${usersChange.toFixed(1)}%. Keep doing what you're doing and consider boosting successful campaigns.`,
+            title: isPt ? 'Tráfego em crescimento!' : 'Traffic is Growing!',
+            text: isPt
+                ? `As visitas subiram ${usersChange.toFixed(1)}% face ao período anterior.`
+                : `Your traffic increased by ${usersChange.toFixed(1)}%.`,
             type: 'success'
         });
     } else if (usersChange < -10) {
         insights.push({
             icon: '📉',
-            title: 'Traffic is Declining',
-            text: 'Consider investing in SEO, Google Ads, or social media marketing to attract more visitors.',
+            title: isPt ? 'Visitas em queda' : 'Traffic is Declining',
+            text: isPt
+                ? 'Partilhe o site no WhatsApp/Facebook e atualize a ficha do Google Maps para atrair mais contactos.'
+                : 'Consider investing in SEO, Google Ads, or social media to attract more visitors.',
             type: 'danger'
         });
     }
 
-    // Insight 2: Bounce rate
     if (bounceRate > 60) {
         insights.push({
             icon: '🚪',
-            title: 'High Bounce Rate',
-            text: `${bounceRate.toFixed(1)}% of visitors leave without interacting. Improve your landing page content, speed, and calls-to-action.`,
+            title: isPt ? 'Taxa de rejeição alta' : 'High Bounce Rate',
+            text: isPt
+                ? `${bounceRate.toFixed(1)}% saíram sem interagir. Destaque o botão de WhatsApp e as páginas de especialidades logo no topo.`
+                : `${bounceRate.toFixed(1)}% left without interacting. Improve landing content and CTAs.`,
             type: 'warning'
         });
-    } else if (bounceRate < 40) {
+    } else if (bounceRate < 40 && sessions > 0) {
         insights.push({
             icon: '✨',
-            title: 'Great User Retention',
-            text: 'Visitors are engaging well with your content. Consider adding more conversion opportunities.',
+            title: isPt ? 'Excelente retenção' : 'Great User Retention',
+            text: isPt
+                ? 'Os visitantes estão a explorar o site e a ver os trabalhos realizados.'
+                : 'Visitors are engaging well with your content.',
             type: 'success'
         });
     }
 
-    // Insight 3: Engagement
-    if (engagementRate < 40) {
+    if (engagementRate >= 45 && sessions > 0) {
+        insights.push({
+            icon: '👏',
+            title: isPt ? 'Interação saudável' : 'Healthy Engagement',
+            text: isPt
+                ? `${engagementRate.toFixed(1)}% dos visitantes interagiram de forma ativa com o portfólio e serviços.`
+                : `${engagementRate.toFixed(1)}% of visitors actively engaged with your site.`,
+            type: 'success'
+        });
+    } else if (engagementRate < 40 && sessions > 0) {
         insights.push({
             icon: '💡',
-            title: 'Low Engagement',
-            text: 'Add interactive elements, videos, or compelling CTAs to increase user engagement on your pages.',
+            title: isPt ? 'Oportunidade de interação' : 'Low Engagement',
+            text: isPt
+                ? 'Mostre fotos reais logo no primeiro ecrã e convide a clicar no serviço pretendido (Cozinhas/WCs, Eletricidade, Exterior).'
+                : 'Add stronger visuals and clear CTAs to boost engagement.',
             type: 'warning'
         });
     }
 
-    // Insight 4: Pages per session
-    if (sessions > 0 && pageviews / sessions < 2) {
+    if (sessions > 0 && pageviews / sessions < 1.5) {
         insights.push({
             icon: '📄',
-            title: 'Low Pages per Session',
-            text: 'Users view fewer than 2 pages. Improve internal linking and add related content suggestions.',
+            title: isPt ? 'Explore páginas por serviço' : 'Low Pages per Session',
+            text: isPt
+                ? 'Com páginas dedicadas para Cozinhas/WCs, Eletricidade e Obras Exteriores, os clientes navegam mais e o Google posiciona melhor o site.'
+                : 'Dedicated service pages improve navigation and SEO ranking.',
             type: 'info'
         });
     }
 
-    // Insight 5: Lead generation tip
-    if (sessions > 0) {
-        insights.push({
-            icon: '🎯',
-            title: 'Lead Generation Tip',
-            text: 'Add a newsletter signup, contact form, or free resource download to convert visitors into leads.',
-            type: 'info'
-        });
-    }
-
-    // Default insight if connected but no specific recommendations
     if (insights.length === 0) {
         insights.push({
             icon: '✅',
-            title: 'Looking Good!',
-            text: 'Your site metrics are healthy. Focus on maintaining current performance and testing new optimizations.',
+            title: isPt ? 'Tudo em bom caminho!' : 'Looking Good!',
+            text: isPt
+                ? 'Mantenha o portfólio atualizado com novas obras e peça avaliações no Google Maps.'
+                : 'Your metrics are healthy. Keep updating your portfolio.',
             type: 'success'
         });
     }
